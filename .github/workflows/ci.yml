@@ -4,7 +4,13 @@ name: CI
   push:
     branches: [main]
   pull_request: {}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Checks to run (runtime skips the Homebrew source install)
+        type: choice
+        default: all
+        options: [all, runtime]
 
 permissions:
   contents: read
@@ -103,7 +109,7 @@ jobs:
       - name: Set up Homebrew
         id: set-up-homebrew
         if: steps.changed.outputs.run == 'true'
-        uses: Homebrew/actions/setup-homebrew@d482da0e602890d3160aade42e72c8556103bf04 # 2026.10.26.1
+        uses: Homebrew/actions/setup-homebrew@61b401267256bb9c047d6d1481b176d5772a0ba7 # 2026.11.23.1
       - name: Cache Homebrew Bundler RubyGems
         id: cache-homebrew-gems
         if: steps.changed.outputs.run == 'true'
@@ -123,7 +129,7 @@ jobs:
   # Python dependency tree is large. Run this on the candidate stable commit
   # before opening the homebrew/core pull request.
   homebrew-install:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'all' || inputs.scope == '')
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@d482da0e602890d3160aade42e72c8556103bf04 # 2026.10.26.1
+        uses: Homebrew/actions/setup-homebrew@61b401267256bb9c047d6d1481b176d5772a0ba7 # 2026.11.23.1
       - name: Build and test the formula from source
         run: packaging/homebrew/check-core-readiness.sh --install
 

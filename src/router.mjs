@@ -211,7 +211,7 @@ import {
   GroqToolLimitError,
   GROQ_TOOL_LIMIT_CODE,
 } from "./chat-tool-surface.mjs";
-import { pendingInterruptPlan, subagentToolAvailable } from "./subagent-completion.mjs";
+import { subagentToolAvailable } from "./subagent-completion.mjs";
 import {
   FAILOVER_BUDGET_MS,
   MAX_FAILOVER_HOPS,
@@ -284,7 +284,7 @@ import {
   hasNativeSession,
   inputHasImage,
   nativeAccountKey,
-  resolveVisionEngines,
+  resolveVisionEngine,
   stripImages,
   substituteImages,
   supportsImageInput,
@@ -873,6 +873,10 @@ async function decodeBody(
 // off the event loop on a 2 MB turn. Small bodies are left alone, where a TLS
 // record or two is the whole payload and compression buys nothing.
 const MIN_COMPRESSED_BODY_BYTES = 16 * 1024;
+// The native Codex backend accepted 1,695,486 decoded screenshot bytes and
+// rejected 1,739,484 with HTTP 400 on 2026-11-11. Keep headroom below that
+// observed ceiling so a continuing computer-use turn can still proceed.
+const NATIVE_IMAGE_PAYLOAD_BUDGET_BYTES = 1.5 * 1024 * 1024;
 const compressBody = promisify(zstdCompress);
 
 async function compressedNativeBody(body, headers) {
@@ -1751,26 +1755,29 @@ function messageItem(text) {
   };
 }
 
+function isOrphanCodexAppOutput(item) {
+  if (item?.type !== "function_call_output") return false;
+  if (typeof item.name !== "string" || !item.name) return false;
+  if (typeof item.call_id === "string" && item.call_id) return false;
+  if (item.output === undefined) return false;
+  // Desktop persists ambient app state as a tool result with no originating
+  // call. Older builds use namespace codex_app. Current Desktop uses agent for
+  // the open page, the selected page, and in-app browser tabs; the name set
+  // keeps growing, so a name allowlist misses the next one. Recover both
+  // namespaces. A result that already has a call_id stays paired, and a
+  // malformed result in any other namespace still fails closed.
+  return item.namespace === "codex_app" || item.namespace === "agent";
+}
+
 function normalizeOrphanAppToolOutput(item) {
-  if (
-    item?.type !== "function_call_output" ||
-    item.namespace !== "codex_app" ||
-    typeof item.name !== "string" ||
-    !item.name ||
-    (typeof item.call_id === "string" && item.call_id) ||
-    item.output === undefined
-  ) {
-    return item;
-  }
-  // Codex app-server can persist a standalone app-tool result without the
-  // originating call. A synthetic call_id would still have no matching call,
-  // while strict Responses providers reject the original item outright.
-  // Preserve the result as ordinary readable history instead. Scope the
-  // recovery to named codex_app outputs so every other malformed tool item
+  if (!isOrphanCodexAppOutput(item)) return item;
+  // A synthetic call_id would still have no matching call, while strict
+  // Responses providers reject the original item outright. Preserve the result
+  // as ordinary readable history instead. Every other malformed tool item
   // continues to fail closed at the provider adapter.
   const output =
     typeof item.output === "string" ? item.output : JSON.stringify(item.output);
-  return messageItem(`[Codex app tool result: codex_app.${item.name}]\n${output}`);
+  return messageItem(`[Codex app tool result: ${item.namespace}.${item.name}]\n${output}`);
 }
 
 function normalizeProviderAppToolOutputs(input) {
@@ -2227,7 +2234,7 @@ function rememberVisionFailure(readKey, error, now = Date.now()) {
 // Codex resends the whole conversation every turn, so the same screenshot
 // arrives again on every follow-up. Without the hash cache a five-turn
 // conversation about one image would buy the same transcript five times.
-async function visionEvidenceFor(url, engine, request, effort, question = "", retryDelaysMs) {
+async function visionEvidenceFor(url, engine, request, effort, question = "") {
   // A native engine is spent on the caller's own ChatGPT session, so it can
   // only be reached with the headers this very request arrived with. The router
   // never stores those.
@@ -2248,7 +2255,9 @@ async function visionEvidenceFor(url, engine, request, effort, question = "", re
   // "what is the total?" and for "which rows are overdue?" are different
   // readings -- but the evidence cache keys on the question itself, so folding
   // it into this string as well would only key it twice.
-  const key = `${engine.slug}\u0000${effort || "default"}\u0000${account}\u0000${url}`;
+  const engineIdentity = engine.local
+    ? JSON.stringify([engine.slug, engine.gatewayModel, engine.baseUrl]) : engine.slug;
+  const key = `${engineIdentity}\u0000${effort || "default"}\u0000${account}\u0000${url}`;
   const cached = evidenceCache.get(key, question);
   // A cache hit buys nothing, so it records nothing: the events file is a
   // record of spend, not of calls the router avoided.
@@ -2263,7 +2272,10 @@ async function visionEvidenceFor(url, engine, request, effort, question = "", re
   // waiting on and cost it an image it could have had. `describeImage` bounds
   // itself with its own timeout, and an abandoned read still fills the cache
   // for the retry that usually follows.
-  const read = readVisionEvidence({ url, engine, nativeCall, effort, question, key, retryDelaysMs });
+  if (providerCooldown(cooldownScope(visionEngineProvider(engine)))) {
+    throw new Error(`${engine.displayName || engine.slug} is temporarily unavailable because its provider reported a quota or rate limit`);
+  }
+  const read = readVisionEvidence({ url, engine, nativeCall, effort, question, key });
   visionReadsInFlight.set(readKey, read);
   try {
     return await read;
@@ -2283,7 +2295,7 @@ async function visionEvidenceFor(url, engine, request, effort, question = "", re
 // leave no trace at all. Token counts are not available here (`describeImage`
 // returns the transcript, not the envelope), so the event carries what it
 // honestly has.
-async function readVisionEvidence({ url, engine, nativeCall, effort, question, key, retryDelaysMs }) {
+async function readVisionEvidence({ url, engine, nativeCall, effort, question, key }) {
   const startedAt = Date.now();
   let status = 0;
   try {
@@ -2295,7 +2307,6 @@ async function readVisionEvidence({ url, engine, nativeCall, effort, question, k
       nativeCall,
       effort,
       question,
-      ...(retryDelaysMs ? { retryDelaysMs } : {}),
     });
     status = 200;
     return evidenceCache.set(key, question, text);
@@ -2406,7 +2417,29 @@ function requiresTrailingUserTurn(route) {
   ) {
     return true;
   }
-  return route?.requiresTrailingUserTurn === true;
+  return (
+    route?.requiresTrailingUserTurn === true ||
+    (provider?.protocol === "anthropic" &&
+      [route?.slug, route?.upstreamModel, route?.gatewayModel, route?.model].some(
+        (id) =>
+          typeof id === "string" &&
+          /claude-(?:opus|sonnet|haiku)-5-5(?:$|[^0-9])/i.test(id),
+      ))
+  );
+}
+
+function trimTrailingModelTurns(input) {
+  while (
+    input.length > 0 &&
+    (input[input.length - 1]?.role === "assistant" ||
+      input[input.length - 1]?.type === "reasoning" ||
+      input[input.length - 1]?.type === "function_call" ||
+      input[input.length - 1]?.type === "custom_tool_call" ||
+      (input[input.length - 1]?.type === "message" &&
+        input[input.length - 1]?.role === "assistant"))
+  ) {
+    input.pop();
+  }
 }
 
 function assistantTextItem(text, nativeThinking = false) {
@@ -2472,26 +2505,8 @@ async function bridgeVisionInput(input, route, request) {
     return stripImages(input, `${route.displayName || route.slug} cannot read images`).input;
   }
   const settings = readVisionBridgeSettings();
-  // Nothing below is evaluated unless `resolveVisionEngines` is actually going to
-  // rank candidates, which it is not when the bridge is off and not when the
-  // engine is pinned to `local`. Both of those used to pay for this list anyway:
-  // `selectedConfiguredListedModels()` probes every provider's credential
-  // synchronously, spawning `/usr/bin/security` once per provider per keychain
-  // service on macOS, and this runs inside the request handler -- so a bridge
-  // that was switched off still stalled the event loop for ~250ms on every
-  // pasted image, for every other in-flight request as well.
-  //
-  // The set itself is unchanged. It is still exactly the selected, credentialed,
-  // listed models, plus native candidates that need two things at once, neither
-  // sufficient alone. The shared helper (`src/vision-engines.mjs`) applies the
-  // same auth gate the catalog build and the tray apply -- this path used to
-  // read the capture off disk with no gate at all. But every on-disk artifact is
-  // reused across a failed probe by design, so a sign-out leaves them naming an
-  // engine nothing can call. The caller's live session is the evidence that
-  // cannot be stale, so it has to hold too: without one there is no native
-  // engine to nominate, and a pin naming one stops resolving on the very next
-  // paste rather than at the next catalog rebuild.
-  const engines = resolveVisionEngines(
+  // Build remote candidates lazily; native candidates also require a live session.
+  const engine = resolveVisionEngine(
     () => [
       ...selectedConfiguredListedModels(),
       ...(request && hasNativeSession(nativeHeaders(request))
@@ -2500,7 +2515,7 @@ async function bridgeVisionInput(input, route, request) {
     ],
     settings,
   );
-  if (!engines.length) {
+  if (!engine) {
     // The catalog only advertises image input while an engine resolves, so
     // this is the race where one went away mid-conversation, or a client that
     // attached an image regardless.
@@ -2509,69 +2524,14 @@ async function bridgeVisionInput(input, route, request) {
       "the router's vision bridge is off or has no enabled vision model to read it with",
     ).input;
   }
-  const { effort } = settings;
-  let fellBack = 0;
-  // A quota exhaustion is account/provider-wide evidence, not a reason to walk
-  // every model slug backed by that same account. Keep this set scoped to the
-  // current bridge call when the provider did not name a reset window; that
-  // avoids duplicate spend without inventing how long the quota will stay
-  // empty. A provider-named window is persisted by readVisionEvidence instead.
-  const exhaustedProviders = new Set();
-  // Each engine in turn until one reads the image. The first is the operator's
-  // choice and answers nearly always; the rest exist so a lapsed session or a
-  // provider outage costs a slower read rather than the whole image.
-  const readWithAnyEngine = async (url, question) => {
-    let lastError;
-    for (const [index, engine] of engines.entries()) {
-      // The same identity the window was recorded under: a separately billed
-      // variant shares this account's credential but not its allowance.
-      const provider = cooldownScope(visionEngineProvider(engine));
-      const cooled = providerCooldown(provider);
-      if (cooled || exhaustedProviders.has(provider)) {
-        lastError ??= new Error(
-          `${engine.displayName || engine.slug} is temporarily unavailable because its provider reported a quota or rate limit`,
-        );
-        continue;
-      }
-      // Retry the engine only when there is nothing else to try. Waiting out a
-      // 250ms + 1s ladder against an endpoint that is down, when a working
-      // engine is sitting right behind it, is how a fallback that works turns
-      // into a paste that takes half a minute -- measured at 30-52s before this
-      // line existed. Another provider beats another attempt.
-      const last = index === engines.length - 1;
-      try {
-        const text = await visionEvidenceFor(
-          url,
-          engine,
-          request,
-          effort,
-          question,
-          last ? undefined : [],
-        );
-        if (index) fellBack += 1;
-        return { text, engineName: engine.displayName || engine.slug };
-      } catch (error) {
-        lastError = error;
-        if (error?.code === "upstream_redirect_refused") throw error;
-        if (error?.failureKind === "out_of_usage") exhaustedProviders.add(provider);
-      }
-    }
-    // Every engine refused, so the turn says what the last one said -- the
-    // operator's own engine is named first in the log line above it.
-    throw lastError;
-  };
-  const result = await substituteImages(input, (url, _ordinal, question) =>
-    readWithAnyEngine(url, question),
-  );
-  // Never gated on QUIET, for the same reason the retry line is not: a
-  // production LaunchAgent hard-sets `CODEX_ROUTER_QUIET=1`, and this is the
-  // one line that says the router spent an engine's quota on a paste nobody
-  // named. Silent automatic spending is the failure mode; the log carries a
-  // model, an engine, and counts -- never a transcript.
+  const result = await substituteImages(input, async (url, _ordinal, question) => ({
+    text: await visionEvidenceFor(url, engine, request, settings.effort, question),
+    engineName: engine.displayName || engine.slug,
+  }));
+  // Record the engine used for this auxiliary read.
   console.error(
-    `[codex-router] vision-bridge model=${route.slug} engine=${engines[0].slug} ` +
-      `images=${result.images} described=${result.described} failed=${result.failed}` +
-      (fellBack ? ` fellBack=${fellBack}` : ""),
+    `[codex-router] vision-bridge model=${route.slug} engine=${engine.slug} ` +
+      `images=${result.images} described=${result.described} failed=${result.failed}`,
   );
   return result.input;
 }
@@ -3820,17 +3780,7 @@ async function buildRoutedRequest({ request, payload, route, agedInput }) {
   // Models marked requiresTrailingUserTurn reject requests ending with a model
   // turn. Pop trailing assistant messages, reasoning, or subagent outputs.
   if (requiresTrailingUserTurn(route)) {
-    while (
-      input.length > 0 &&
-      (input[input.length - 1]?.role === "assistant" ||
-        input[input.length - 1]?.type === "reasoning" ||
-        input[input.length - 1]?.type === "function_call" ||
-        input[input.length - 1]?.type === "custom_tool_call" ||
-        (input[input.length - 1]?.type === "message" &&
-          input[input.length - 1]?.role === "assistant"))
-    ) {
-      input.pop();
-    }
+    trimTrailingModelTurns(input);
   }
   let tools = clientTools;
   // LiteLLM's Responses -> Chat Completions bridge drops namespace tools, which
@@ -4046,6 +3996,11 @@ async function buildRoutedRequest({ request, payload, route, agedInput }) {
   // Append V4A examples to the native custom apply_patch description for
   // the agentic grok-oauth routes only, before LiteLLM translates that tool.
   tools = applyGrokApplyPatchGuidance(tools, route);
+  // History rewrites can expose a trailing assistant or tool item that was
+  // not at the end during the first pass. Reapply strict provider cleanup now.
+  if (requiresTrailingUserTurn(route)) {
+    trimTrailingModelTurns(routedInput);
+  }
   let routed = {
     ...payload,
     tools,
@@ -4108,10 +4063,6 @@ async function buildRoutedRequest({ request, payload, route, agedInput }) {
   // Responses-to-Chat boundary so the bridge cannot retain an earlier effort.
   routed = grokBridgeRequest(routed, route, request);
   const usageDiagnostics = routedUsageDiagnostics(routed, route);
-  const interruptPlan = pendingInterruptPlan(
-    needsZenFreeToolCompatibility(route) ? agedInput : input,
-    { namespaces: flattenedNamespaces },
-  );
   return {
     body: Buffer.from(JSON.stringify(routed), "utf8"),
     usageDiagnostics,
@@ -4132,10 +4083,6 @@ async function buildRoutedRequest({ request, payload, route, agedInput }) {
           ...(patchFeedback ? { mode: "client_feedback" } : patchHook ? { mode: "client_hook" } : {}),
         }
       : undefined,
-    // Close finished children the parent left Working, but only when this
-    // request identifies one unambiguous subagent lifecycle namespace.
-    pendingInterrupts: interruptPlan.targets,
-    pendingInterruptNamespace: interruptPlan.namespace,
   };
 }
 
@@ -4613,8 +4560,6 @@ async function handleResponses(request, response, requestUrl) {
   let estimatedInputTokens;
   let toolResultAging;
   let imageBudget;
-  let pendingInterrupts = [];
-  let pendingInterruptNamespace;
   let bufferNativeStream = false;
   let emptyCompletion = false;
   let emptyCompletionRetried = false;
@@ -4975,6 +4920,7 @@ async function handleResponses(request, response, requestUrl) {
     let target;
     let headers;
     let routedBody;
+    let nativePayload;
     let nativeWsTransport = false;
     let nativeWsSent = false;
     let builtSearchMode;
@@ -5000,8 +4946,6 @@ async function handleResponses(request, response, requestUrl) {
       flattenedNamespaces = built.flattenedNamespaces;
       diagnostics.grokStructuredPatch = built.grokStructuredPatch;
       setRoutingDiagnostics(built);
-      pendingInterrupts = built.pendingInterrupts;
-      pendingInterruptNamespace = built.pendingInterruptNamespace;
       agedInput = built.agedInput;
       toolResultAging = built.toolResultAging;
       imageBudget = built.imageBudget;
@@ -5053,8 +4997,6 @@ async function handleResponses(request, response, requestUrl) {
       flattenedNamespaces = built.flattenedNamespaces;
       diagnostics.grokStructuredPatch = built.grokStructuredPatch;
       setRoutingDiagnostics(built);
-      pendingInterrupts = built.pendingInterrupts;
-      pendingInterruptNamespace = built.pendingInterruptNamespace;
       target = built.target;
       headers = built.headers;
       routedBody = built.body;
@@ -5127,6 +5069,7 @@ async function handleResponses(request, response, requestUrl) {
       }
     } else {
       const native = { ...payload };
+      nativePayload = native;
       if (!compactV1) markResponsesStream(response, { minimalFailure: true });
       const substitutedCaller = callerBroughtNoUpstreamCredential(request);
       // An extended-window variant is the model it was derived from, published
@@ -5166,19 +5109,29 @@ async function handleResponses(request, response, requestUrl) {
           });
           native.input = aged.input;
           toolResultAging = aged.stats;
+          const bounded = boundImagePayload(native.input, {
+            maxBytes: NATIVE_IMAGE_PAYLOAD_BUDGET_BYTES,
+            maxTokens: Infinity,
+            // Preserve the latest screen even if the tool returned several
+            // distinct captures that together exceed the backend's limit.
+            keepNewest: 1,
+            protectPending: false,
+          });
+          native.input = bounded.input;
+          imageBudget = bounded.stats;
+          if (bounded.stats.imageReferencesDropped > 0) {
+            console.error(
+              `[codex-router] bounded native image history dropped=${bounded.stats.imageReferencesDropped}` +
+                ` image-bytes-saved=${bounded.stats.imageBytesSaved}`,
+            );
+          }
         }
       }
-      // SF and other native multi-agent parents hit this path (model_provider
-      // openai). They have the same Working-badge bug, so inventory the tools
-      // and queue missing interrupt_agent closes the same way as routed turns.
+      // Native calls carry their own identity and are relayed without inference.
+      // Stored completion history does not authorize lifecycle invocations.
       flattenedNamespaces = flattenNamespaceTools(payload.tools, {
         bridgeToolSearch: false,
       }).namespaces;
-      const interruptPlan = pendingInterruptPlan(native.input ?? payload.input, {
-        namespaces: flattenedNamespaces,
-      });
-      pendingInterrupts = interruptPlan.targets;
-      pendingInterruptNamespace = interruptPlan.namespace;
       if (!compactV1) delete native.previous_response_id;
       if (substitutedCaller) {
         normalizeNativeForSubstitutedCaller(native, { compact: compactV1 });
@@ -5219,6 +5172,13 @@ async function handleResponses(request, response, requestUrl) {
     if (route) {
       assertRoutedSearchContract(route, builtSearchMode, searchContract);
     }
+    const fetchAttempt = nativeWsTransport
+      ? (url, init) => nativeResponsesWebSocketFetch(url, init, {
+          fallbackFetch: fetchObservedUpstream,
+          onSent: () => { nativeWsSent = true; activity.progress.attempt(); },
+          onHeaders: () => activity.progress.headers(),
+        })
+      : fetchObservedUpstream;
     let { response: upstream, retries } = await fetchWithRetry(
       target,
       {
@@ -5231,13 +5191,7 @@ async function handleResponses(request, response, requestUrl) {
         // Routed traffic terminates at the local gateway, which has its own
         // error translation and Retry-After handling below; leave it exactly
         // as it was.
-        fetchImpl: nativeWsTransport
-          ? (url, init) => nativeResponsesWebSocketFetch(url, init, {
-              fallbackFetch: fetchObservedUpstream,
-              onSent: () => { nativeWsSent = true; activity.progress.attempt(); },
-              onHeaders: () => activity.progress.headers(),
-            })
-          : fetchObservedUpstream,
+        fetchImpl: fetchAttempt,
         retries: route ? 0 : undefined,
         canRetry: () => !nativeWsSent && nothingRelayed(response),
         onAttempt: (event) => {
@@ -5251,6 +5205,44 @@ async function handleResponses(request, response, requestUrl) {
     );
     upstreamRetries = retries;
     upstreamStatus = upstream.status;
+    // The native backend can reject a screenshot history with a bare
+    // {"detail":"Bad Request"} even below our measured byte budget. A 400 is
+    // a completed rejection, so before relaying it, try the same turn with
+    // progressively fewer older images. Never replay a response already sent
+    // to Codex, and always preserve the newest capture.
+    if (!route && !compactV1 && !compactV2 && upstream.status === 400 &&
+        imageBudget?.imageReferencesSeen > imageBudget?.imageReferencesDropped &&
+        nothingRelayed(response)) {
+      let bodyText = await peekFailedBodyText(upstream, controller.signal);
+      for (let attempt = 1;
+        attempt <= IMAGE_REJECTION_MAX_RETRIES &&
+        !controller.signal.aborted && nothingRelayed(response) &&
+        (isImagePayloadRejection({ status: upstream.status, bodyText }) ||
+          bodyText.trim() === '{"detail":"Bad Request"}');
+        attempt += 1) {
+        const limits = tighterImageBudget(imageBudget, { keepNewest: 1 });
+        if (!limits) break;
+        const bounded = boundImagePayload(nativePayload.input, {
+          ...limits, keepNewest: 1, protectPending: false,
+        });
+        if (bounded.stats.imageReferencesDropped === 0) break;
+        nativePayload.input = bounded.input;
+        imageBudget = bounded.stats;
+        const encoded = Buffer.from(JSON.stringify(nativePayload), "utf8");
+        delete headers["Content-Encoding"];
+        routedBody = nativeWsTransport ? encoded : await compressedNativeBody(encoded, headers);
+        console.error(
+          `[codex-router] native image rejection retry ${attempt}/${IMAGE_REJECTION_MAX_RETRIES}` +
+            ` model=${requestedModel} images=${imageBudget.imageReferencesSeen - imageBudget.imageReferencesDropped}`,
+        );
+        upstream = await fetchAttempt(target, {
+          method: "POST", headers, body: routedBody, signal: controller.signal,
+        });
+        upstreamRetries = (upstreamRetries || 0) + 1;
+        upstreamStatus = upstream.status;
+        bodyText = upstream.ok ? "" : await peekFailedBodyText(upstream, controller.signal);
+      }
+    }
     // Time until the upstream chain answered the request. Everything before
     // this is router-side work (body read, normalization, flattening, vision
     // bridge) plus the upstream's own time to produce response headers. For a
@@ -5663,23 +5655,14 @@ async function handleResponses(request, response, requestUrl) {
       if (leakedToolCalls) transforms.push(leakedToolCalls);
       // Restore flattened namespace calls for routed chat-completions providers
       // and pin an omitted spawn_agent model to every routed parent, including
-      // providers that already speak Responses. Also inject missing finished-
-      // child interrupts for both routed and native multi-agent parents (San
-      // Francisco uses native GPT).
-      if (route || pendingInterrupts.length > 0) {
+      // providers that already speak Responses.
+      if (route) {
         transforms.push(
           new NamespaceToolCallTransform(
             flattenedNamespaces,
             contentType,
             route?.slug,
-            // A native stream is attached only for the injection, so it must
-            // not pick up the routed-provider rewrites on the way through.
-            {
-              pendingInterrupts,
-              interruptNamespace: pendingInterruptNamespace,
-              injectOnly: !route,
-              effortForModel: subagentEffort,
-            },
+            { effortForModel: subagentEffort },
           ),
         );
       }

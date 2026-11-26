@@ -3784,84 +3784,97 @@ test("router inlines an external parent's plaintext task before replaying to nat
   }
 });
 
-test("native router recovers a deferred agents namespace from history", async () => {
-  const nativeRequests = [];
-  const native = await mockServer(async (request, response) => {
-    nativeRequests.push(await bodyJson(request));
-    json(response, 200, { id: "resp_native_close", output: [] });
-  });
-  const routerPort = await openPort();
-  const router = run("router.mjs", {
-    CODEX_ROUTER_PORT: String(routerPort),
-    CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}/backend-api/codex`,
-    CODEX_ROUTER_QUIET: "1",
-  });
-  const headers = {
-    Authorization: "Bearer native-session-token",
-    "chatgpt-account-id": "native-test-account",
-    "Content-Type": "application/json",
-  };
-  const finishedChild = {
-    type: "agent_message",
-    author: "/root/native_regression_probe",
-    recipient: "/root",
-    content: [{
-      type: "input_text",
-      text:
-        "Message Type: FINAL_ANSWER\n" +
-        "Task name: /root\n" +
-        "Sender: /root/native_regression_probe\n" +
-        "Payload:\nfinished",
-    }],
-  };
-
-  try {
-    await waitFor(`${routerBase(routerPort)}/models`, router);
-    const replay = await fetch(`${routerBase(routerPort)}/responses`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: "gpt-5.6-sol",
-        stream: false,
-        tools: [],
-        input: [
-          {
-            type: "function_call",
-            name: "spawn_agent",
-            namespace: "agents",
-            call_id: "call_spawn",
-            arguments: "{}",
-          },
-          {
-            type: "function_call",
-            name: "wait_agent",
-            namespace: "agents",
-            call_id: "call_wait",
-            arguments: "{}",
-          },
-          finishedChild,
-        ],
-      }),
+for (const { name, output } of [
+  {
+    name: "native completed agent history does not fabricate an interrupt call",
+    output: [],
+  },
+  {
+    name: "native router preserves explicit calls with deferred agents namespace history",
+    output: [
+      {
+        type: "function_call", id: "fc_explicit", call_id: "call_explicit",
+        name: "interrupt_agent", namespace: "agents", status: "completed",
+        arguments: '{ "target" : "/root/native_regression_probe" }',
+      },
+      {
+        type: "function_call", id: "fc_other", call_id: "call_other",
+        name: "interrupt_agent", namespace: "other", status: "completed",
+        arguments: '{ "target" : "/root/unrelated" }',
+      },
+      {
+        type: "function_call", id: "fc_plain", call_id: "call_plain",
+        name: "interrupt_agent", status: "completed",
+        arguments: '{ "target" : "/root/plain" }',
+      },
+    ],
+  },
+]) {
+  test(name, async () => {
+    const nativeResponse = { id: "resp_native_close", status: "completed", output };
+    const nativeRequests = [];
+    const native = await mockServer(async (request, response) => {
+      nativeRequests.push(await bodyJson(request));
+      json(response, 200, nativeResponse);
     });
-    const replayBody = await replay.text();
-    assert.equal(replay.status, 200, replayBody);
-    const replayed = JSON.parse(replayBody);
-    const injected = replayed.output.find((item) => item?.type === "function_call");
-    assert.deepEqual(
-      { name: injected?.name, namespace: injected?.namespace },
-      { name: "interrupt_agent", namespace: "agents" },
-    );
-    assert.deepEqual(JSON.parse(injected.arguments), {
-      target: "/root/native_regression_probe",
+    const routerPort = await openPort();
+    const router = run("router.mjs", {
+      CODEX_ROUTER_PORT: String(routerPort),
+      CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}/backend-api/codex`,
+      CODEX_ROUTER_QUIET: "1",
     });
+    const headers = {
+      Authorization: "Bearer native-session-token",
+      "chatgpt-account-id": "native-test-account",
+      "Content-Type": "application/json",
+    };
+    // These deferred tools are absent from this turn's definitions. Their
+    // history identifies a namespace; it does not authorize a new invocation.
+    const input = [
+      {
+        type: "function_call", name: "spawn_agent", namespace: "agents",
+        call_id: "call_spawn", arguments: "{}",
+      },
+      {
+        type: "function_call", name: "wait_agent", namespace: "agents",
+        call_id: "call_wait", arguments: "{}",
+      },
+      {
+        type: "agent_message",
+        author: "/root/native_regression_probe",
+        recipient: "/root",
+        content: [{
+          type: "input_text",
+          text:
+            "Message Type: FINAL_ANSWER\n" +
+            "Task name: /root\n" +
+            "Sender: /root/native_regression_probe\n" +
+            "Payload:\nfinished",
+        }],
+      },
+    ];
 
-    assert.equal(nativeRequests.length, 1);
-    assert.deepEqual(nativeRequests[0].tools, []);
-  } finally {
-    await stopChild(router);
-    await closeServer(native.server);
-  }
-});
+    try {
+      await waitFor(`${routerBase(routerPort)}/models`, router);
+      const replay = await fetch(`${routerBase(routerPort)}/responses`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: "gpt-5.6-sol", stream: false, tools: [], input }),
+      });
+      const replayBody = await replay.text();
+      assert.equal(replay.status, 200, replayBody);
+      // Empty completion stays empty. Explicit native calls retain their
+      // namespace (including its absence), identity and raw argument string.
+      assert.deepEqual(JSON.parse(replayBody), nativeResponse);
+      assert.equal(nativeRequests.length, 1);
+      assert.deepEqual(nativeRequests[0].tools, []);
+      assert.deepEqual(nativeRequests[0].input, input);
+    } finally {
+      await stopChild(router);
+      await closeServer(native.server);
+    }
+  });
+}
 
 // A routed subagent cannot mint an OpenAI Fernet token, so Codex stores its
 // readable handoff under `agent_message.content[].encrypted_content` regardless
@@ -7838,6 +7851,104 @@ test("router preserves orphan Codex app outputs as readable history", async () =
     assert.match(catalog, /"kind":"tool_result"/u);
     assert.match(catalog, /"tool":"send_message_to_thread"/u);
     assert.doesNotMatch(catalog, /"kind":"user_message"/u);
+
+    const pageResponse = await fetch(`${routerBase(routerPort)}/responses`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer CHATGPT_SESSION_TOKEN",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "kimi-oauth/k3",
+        stream: false,
+        input: [
+          {
+            type: "function_call_output",
+            id: "fco_open_page",
+            name: "codex_apps_open_page",
+            namespace: "agent",
+            output: "open page",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_open_page_part",
+            name: "codex_apps_open_page_part_2_of_3",
+            namespace: "agent",
+            output: "open page part",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_selected_page",
+            name: "codex_apps_selected_page_part_1_of_1",
+            namespace: "agent",
+            output: "selected page",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_selected_page_whole",
+            name: "codex_apps_selected_page",
+            namespace: "agent",
+            output: "selected page whole",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_browser_tabs",
+            name: "browser_tabs",
+            namespace: "agent",
+            output: "one browser tab",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_future_ambient",
+            name: "future_ambient_state",
+            namespace: "agent",
+            output: "future ambient state",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_other_namespace",
+            name: "broken_tool",
+            namespace: "mcp__other",
+            output: "must stay",
+          },
+          {
+            type: "function_call_output",
+            id: "fco_no_namespace",
+            name: "broken_plain_tool",
+            output: "must also stay",
+          },
+          {
+            type: "function_call_output",
+            call_id: "call-agent",
+            name: "codex_apps_open_page",
+            namespace: "agent",
+            output: "paired page result",
+          },
+        ],
+      }),
+    });
+    assert.equal(pageResponse.status, 200, await pageResponse.text());
+    const pageInput = gatewayRequests.at(-1).input;
+    assert.deepEqual(
+      pageInput.slice(0, 6).map((item) => item.content?.[0]?.text),
+      [
+        "[Codex app tool result: agent.codex_apps_open_page]\nopen page",
+        "[Codex app tool result: agent.codex_apps_open_page_part_2_of_3]\nopen page part",
+        "[Codex app tool result: agent.codex_apps_selected_page_part_1_of_1]\nselected page",
+        "[Codex app tool result: agent.codex_apps_selected_page]\nselected page whole",
+        "[Codex app tool result: agent.browser_tabs]\none browser tab",
+        "[Codex app tool result: agent.future_ambient_state]\nfuture ambient state",
+      ],
+    );
+    assert.equal(pageInput[6].type, "function_call_output");
+    assert.equal(pageInput[6].namespace, "mcp__other");
+    assert.equal(pageInput[6].output, "must stay");
+    assert.equal(pageInput[7].type, "function_call_output");
+    assert.equal(pageInput[7].name, "broken_plain_tool");
+    assert.equal(pageInput[7].output, "must also stay");
+    assert.equal(pageInput[8].type, "function_call_output");
+    assert.equal(pageInput[8].call_id, "call-agent");
+    assert.equal(pageInput[8].output, "paired page result");
   } finally {
     await stopChild(router);
     await closeServer(gateway.server);

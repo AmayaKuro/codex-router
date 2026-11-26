@@ -7,7 +7,7 @@ Store provider credentials locally, share one installation across
 clients, and keep native GPT access when you have a valid ChatGPT login.
 
 [Install](#install) · [First use](#first-use) · [Providers](#providers-and-models) ·
-[Commands](#common-commands) · [Documentation](#documentation)
+[Commands](#common-commands) · [Q&A](#qa) · [Documentation](#documentation)
 
 ## What it supports
 
@@ -73,28 +73,6 @@ companion with guidance rather than failing the installed router.
 
 To inspect the installer first, clone the repository and run the local
 installer. See [installation, proxy configuration, and migration](docs/INSTALL.md).
-
-#### Desktop companion setup appears stuck or cannot find Chrome
-
-The desktop companion build runs Playwright renderer tests that need a separate
-Chrome or Chromium executable. If setup appears stuck at those tests or reports
-that no Chromium executable is available, set its path in the same terminal
-before retrying the installer:
-
-```powershell
-$env:CODEX_ROUTER_TEST_CHROMIUM = 'C:\path\to\chrome.exe'
-```
-
-On macOS/Linux:
-
-```sh
-export CODEX_ROUTER_TEST_CHROMIUM="/path/to/chrome"
-```
-
-Replace the example with an existing Chrome or Chromium executable.
-
-To install without the desktop companion, use `-NoTray` (Windows) or `--no-tray`
-(macOS/Linux) instead of the tray flag.
 
 ### Homebrew — router and CLI only
 
@@ -228,6 +206,80 @@ do not share complete managed URLs.
 The client still runs tools and enforces permissions. The router routes inference,
 adapts protocols, and applies its configured history policies. See [architecture](docs/HOW-IT-WORKS.md)
 and [security](SECURITY.md).
+
+## Q&A
+
+### Where is the router installed on each OS?
+
+The guided source installer uses these checkout locations by default:
+
+| OS | Installation path |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\codex-router` (usually `C:\Users\<username>\AppData\Local\codex-router`) |
+| macOS | `~/.local/share/codex-router` |
+| Linux | `~/.local/share/codex-router` |
+
+Run checkout commands from that directory. In Windows PowerShell, use
+`cd "$env:LOCALAPPDATA\codex-router"`; on macOS/Linux, use
+`cd "${XDG_DATA_HOME:-$HOME/.local/share}/codex-router"`.
+On macOS/Linux, `XDG_DATA_HOME` overrides the default data directory when set.
+Running the installer from an existing clone uses that clone instead.
+
+### Why does desktop companion setup appear stuck or fail to find Chrome?
+
+The desktop companion build runs Playwright renderer tests that need a separate
+Chrome or Chromium executable. If setup appears stuck at those tests or reports
+that no Chromium executable is available, set its path in the same terminal
+before retrying the installer:
+
+**Windows — PowerShell**
+
+```powershell
+$env:CODEX_ROUTER_TEST_CHROMIUM = 'C:\path\to\chrome.exe'
+```
+
+**macOS / Linux**
+
+```sh
+export CODEX_ROUTER_TEST_CHROMIUM="/path/to/chrome"
+```
+
+Replace the example with an existing Chrome or Chromium executable.
+
+To install without the desktop companion, use `-NoTray` (Windows) or `--no-tray`
+(macOS/Linux) instead of the tray flag.
+
+### How do I set up a custom provider?
+
+1. Open **Control Center → Models → Custom → Add endpoint**.
+2. Enter a name and the provider's API base URL (for example,
+   `https://api.example.com/v1`), choose **Chat Completions** or **Responses**
+   to match its API, and enter its API key in the local form.
+3. Save the endpoint. The router checks its `/models` catalog and reports
+   connection or authentication errors in the form.
+4. On the endpoint's chip, use **Add models** to select models, or **By name**
+   to register a private or preview model ID missing from the catalog.
+5. Fully quit and reopen Codex, create a new task, and select the added model.
+
+For CLI setup, run these from the installed source checkout on macOS/Linux:
+
+```sh
+./bin/model-router codex providers generic add my-endpoint \
+  --name "My Endpoint" --base-url https://api.example.com/v1 --adapter openai-chat
+./bin/model-router codex providers generic credential my-endpoint set
+./bin/curate-models my-endpoint
+```
+
+On Windows, replace `./bin/model-router codex` with
+`.\model-router.ps1 codex` and put the `generic add` command on one line.
+Use `.\codex-router.ps1 curate-models my-endpoint` to select models.
+For a Responses endpoint, use `--adapter openai-responses`.
+Enter the key only at the hidden credential prompt; never put it in command
+arguments or chat.
+
+Models appear as `<endpoint>/<model id>`. Adding an ID by name does not verify
+inference or tool support. See [custom endpoints](docs/PROVIDERS.md#custom-one-provider-many-endpoints)
+for editing, removal, and endpoint restrictions.
 
 ## Documentation
 

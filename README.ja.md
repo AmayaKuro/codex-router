@@ -7,7 +7,7 @@
 有効な ChatGPT ログインがあれば、ネイティブ GPT も利用できます。
 
 [インストール](#インストール) · [初回の利用](#初回の利用) ·
-[プロバイダー](#プロバイダーとモデル) · [よく使うコマンド](#よく使うコマンド) · [ドキュメント](#ドキュメント)
+[プロバイダー](#プロバイダーとモデル) · [よく使うコマンド](#よく使うコマンド) · [Q&A](#qa) · [ドキュメント](#ドキュメント)
 
 ## 対応クライアント
 
@@ -186,6 +186,75 @@ Cursor App の BYOK は専用入口への固定公開 HTTPS トンネルを使�
 ツール実行と権限管理はクライアントが担い、ルーターは推論経路、
 プロトコル変換、設定済みの履歴処理を担います。
 [アーキテクチャ](docs/ja/HOW-IT-WORKS.md)と[セキュリティ](SECURITY.ja.md)に詳しい説明があります。
+
+## Q&A
+
+### OS ごとのインストール先はどこですか？
+
+対話式ソースインストーラーは、既定で次のソースディレクトリを使います。
+
+| OS | インストール先 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\codex-router`（通常は `C:\Users\<username>\AppData\Local\codex-router`） |
+| macOS | `~/.local/share/codex-router` |
+| Linux | `~/.local/share/codex-router` |
+
+ソースディレクトリ用のコマンドは、この場所で実行します。Windows PowerShell では
+`cd "$env:LOCALAPPDATA\codex-router"`、macOS/Linux では
+`cd "${XDG_DATA_HOME:-$HOME/.local/share}/codex-router"` を使います。
+macOS/Linux で `XDG_DATA_HOME` を設定している場合は、既定のデータディレクトリを置き換えます。
+既存のクローンからインストーラーを実行すると、そのクローンを使います。
+
+### デスクトップアプリのセットアップが止まる、または Chrome が見つからない場合は？
+
+デスクトップアプリのビルドでは、別途 Chrome または Chromium の実行ファイルを必要とする
+Playwright レンダラーテストを実行します。テストで止まる、または Chromium が見つからない場合は、
+同じターミナルでパスを設定してからインストーラーを再実行します。
+
+**Windows — PowerShell**
+
+```powershell
+$env:CODEX_ROUTER_TEST_CHROMIUM = 'C:\path\to\chrome.exe'
+```
+
+**macOS / Linux**
+
+```sh
+export CODEX_ROUTER_TEST_CHROMIUM="/path/to/chrome"
+```
+
+例のパスを、インストール済みの Chrome または Chromium の実行ファイルに置き換えてください。
+デスクトップアプリを省略する場合は、トレイ引数を `-NoTray`（Windows）または
+`--no-tray`（macOS/Linux）に置き換えます。
+
+### カスタムプロバイダーを設定するには？
+
+1. **Control Center → Models → Custom → Add endpoint** を開きます。
+2. 名前と API のベース URL（例：`https://api.example.com/v1`）を入力し、
+   API に合わせて **Chat Completions** または **Responses** を選び、ローカルのフォームで API キーを入力します。
+3. 保存すると、ルーターが `/models` カタログを確認し、接続や認証のエラーをフォームに表示します。
+4. エンドポイントのチップで **Add models** からモデルを選択します。
+   カタログにないプライベートまたはプレビューのモデル ID は **By name** で追加します。
+5. Codex を完全に終了して開き直し、新しいタスクで追加したモデルを選択します。
+
+macOS/Linux では、インストール済みソースディレクトリから CLI でも設定できます。
+
+```sh
+./bin/model-router codex providers generic add my-endpoint \
+  --name "My Endpoint" --base-url https://api.example.com/v1 --adapter openai-chat
+./bin/model-router codex providers generic credential my-endpoint set
+./bin/curate-models my-endpoint
+```
+
+Windows は `./bin/model-router codex` を `.\model-router.ps1 codex` に置き換え、
+`generic add` コマンドを一行で入力します。モデル選択には
+`.\codex-router.ps1 curate-models my-endpoint` を使います。
+Responses エンドポイントは `--adapter openai-responses` を指定します。
+キーは非表示の入力プロンプトで入力し、コマンド引数やチャットには含めないでください。
+
+モデルは `<endpoint>/<model id>` として表示されます。名前による ID の登録だけでは、
+推論やツールの互換性は確認されません。編集、削除、制限については
+[カスタムエンドポイント](docs/PROVIDERS.md#custom-one-provider-many-endpoints)をご覧ください。
 
 ## ドキュメント
 

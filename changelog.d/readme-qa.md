@@ -1,0 +1,1 @@
+- **The READMEs now include a Q&A section for setup questions.** Chromium environment guidance moves out of the English installation steps into Q&A, with matching Chinese and Japanese guidance, installation paths for each OS, and custom-provider setup instructions for Control Center and the CLI.

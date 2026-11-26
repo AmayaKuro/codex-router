@@ -7,7 +7,7 @@
 拥有有效 ChatGPT 登录时，也可以保留原生 GPT 访问。
 
 [安装](#安装) · [首次使用](#首次使用) · [供应商](#供应商与模型) ·
-[常用命令](#常用命令) · [文档](#文档)
+[常用命令](#常用命令) · [Q&A](#qa) · [文档](#文档)
 
 ## 支持什么
 
@@ -182,6 +182,73 @@ Router 监听本机回环地址。Cursor App 是例外场景：
 工具仍由客户端执行，权限仍由客户端控制。
 Router 负责推理路由、协议适配及已配置的历史处理，
 详见[架构](docs/zh-CN/HOW-IT-WORKS.md)与[安全说明](SECURITY.zh-CN.md)。
+
+## Q&A
+
+### 各操作系统的安装路径在哪里？
+
+引导式源码安装器默认使用以下源码目录：
+
+| 操作系统 | 安装路径 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\codex-router`（通常为 `C:\Users\<username>\AppData\Local\codex-router`） |
+| macOS | `~/.local/share/codex-router` |
+| Linux | `~/.local/share/codex-router` |
+
+源码目录命令应在该目录运行。Windows PowerShell 使用
+`cd "$env:LOCALAPPDATA\codex-router"`；macOS/Linux 使用
+`cd "${XDG_DATA_HOME:-$HOME/.local/share}/codex-router"`。
+macOS/Linux 设置了 `XDG_DATA_HOME` 时，会用它替代默认数据目录。
+如果从已有克隆运行安装器，则使用该克隆目录。
+
+### 桌面配套应用安装卡住或找不到 Chrome，怎么办？
+
+桌面配套应用构建会运行 Playwright 渲染测试，需要单独的 Chrome 或 Chromium
+可执行文件。如果测试卡住或提示找不到 Chromium，请在同一个终端设置路径后重试安装：
+
+**Windows — PowerShell**
+
+```powershell
+$env:CODEX_ROUTER_TEST_CHROMIUM = 'C:\path\to\chrome.exe'
+```
+
+**macOS / Linux**
+
+```sh
+export CODEX_ROUTER_TEST_CHROMIUM="/path/to/chrome"
+```
+
+将示例替换为本机已有的 Chrome 或 Chromium 可执行文件路径。
+如果不需要桌面配套应用，用 `-NoTray`（Windows）或 `--no-tray`（macOS/Linux）
+替换安装命令中的托盘参数。
+
+### 如何设置自定义供应商？
+
+1. 打开 **Control Center → Models → Custom → Add endpoint**。
+2. 输入名称和供应商的 API 基础地址（例如 `https://api.example.com/v1`），
+   根据 API 选择 **Chat Completions** 或 **Responses**，并在本机表单输入 API key。
+3. 保存端点。Router 会检查 `/models` 目录，并在表单中显示连接或认证错误。
+4. 在端点标签中使用 **Add models** 选择模型，或通过 **By name**
+   添加目录未列出的私有或预览模型 ID。
+5. 完全退出并重新打开 Codex，新建任务后选择添加的模型。
+
+macOS/Linux 也可以在已安装的源码目录使用 CLI：
+
+```sh
+./bin/model-router codex providers generic add my-endpoint \
+  --name "My Endpoint" --base-url https://api.example.com/v1 --adapter openai-chat
+./bin/model-router codex providers generic credential my-endpoint set
+./bin/curate-models my-endpoint
+```
+
+Windows 将 `./bin/model-router codex` 替换为 `.\model-router.ps1 codex`，
+并将 `generic add` 命令写在一行；选择模型使用
+`.\codex-router.ps1 curate-models my-endpoint`。
+Responses 端点使用 `--adapter openai-responses`。
+仅在隐藏输入提示中输入密钥，不要放入命令参数或聊天。
+
+模型显示为 `<endpoint>/<model id>`。按名称添加 ID 不代表已验证推理或工具支持。
+编辑、移除和端点限制详见[自定义端点](docs/PROVIDERS.md#custom-one-provider-many-endpoints)。
 
 ## 文档
 

@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { constants as zlibConstants, gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
 import { callerBaseUrl } from "../src/caller-auth.mjs";
 import {
@@ -194,6 +194,145 @@ test("native image histories over 128 MiB can grow without losing the current ba
   } finally {
     await stopChild(router);
     await closeServer(native.server);
+  }
+});
+
+test("an opaque native 400 near the catalog compaction limit names context pressure", async () => {
+  let nativeRequests = 0;
+  const native = await mockServer(async (request, response) => {
+    nativeRequests += 1;
+    await bodyJson(request);
+    json(response, 400, { detail: "Bad Request" });
+  });
+  const testRoot = mkdtempSync(path.join(os.tmpdir(), "router-native-context-pressure-"));
+  const catalogPath = path.join(testRoot, "merged-models.json");
+  writeFileSync(catalogPath, JSON.stringify({
+    models: [{
+      slug: "gpt-native-fixture",
+      context_window: 10_000,
+      auto_compact_token_limit: 8_000,
+    }],
+  }));
+  const routerPort = await openPort();
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_ROUTER_CATALOG: catalogPath,
+    CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}`,
+  });
+  try {
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+    const response = await fetch(`${routerBase(routerPort)}/responses`, {
+      method: "POST",
+      headers: { Authorization: "Bearer native-test", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-native-fixture",
+        input: [{ type: "message", role: "user", content: "x".repeat(40_000) }],
+        stream: false,
+      }),
+    });
+    assert.equal(response.status, 400);
+    const body = await response.json();
+    assert.equal(body.error.type, "invalid_request_error");
+    assert.equal(body.error.code, "context_compaction_required");
+    assert.equal(body.error.param, "input");
+    assert.match(body.error.message, /opaque HTTP 400/i);
+    assert.match(body.error.message, /compact the conversation or start a new task/i);
+    assert.equal(nativeRequests, 1, "the diagnosis must follow a real upstream refusal");
+  } finally {
+    await stopChild(router);
+    await closeServer(native.server);
+    rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+test("an opaque native V1 compaction failure is never rewritten as context pressure", async () => {
+  let nativeRequests = 0;
+  const native = await mockServer(async (request, response) => {
+    nativeRequests += 1;
+    await bodyJson(request);
+    json(response, 400, { detail: "Bad Request" });
+  });
+  const testRoot = mkdtempSync(path.join(os.tmpdir(), "router-native-compact-pressure-"));
+  const catalogPath = path.join(testRoot, "merged-models.json");
+  writeFileSync(catalogPath, JSON.stringify({
+    models: [{
+      slug: "gpt-native-fixture",
+      context_window: 10_000,
+      auto_compact_token_limit: 8_000,
+    }],
+  }));
+  const routerPort = await openPort();
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_ROUTER_CATALOG: catalogPath,
+    CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}`,
+  });
+  try {
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+    const response = await fetch(`${routerBase(routerPort)}/responses/compact`, {
+      method: "POST",
+      headers: { Authorization: "Bearer native-test", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-native-fixture",
+        input: [{ type: "message", role: "user", content: "x".repeat(40_000) }],
+      }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { detail: "Bad Request" });
+    assert.equal(nativeRequests, 1);
+  } finally {
+    await stopChild(router);
+    await closeServer(native.server);
+    rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+test("an unreadable oversized native 400 remains byte-for-byte unchanged", async () => {
+  const upstreamBody = JSON.stringify({
+    error: {
+      message: "Bad Request",
+      code: "specific_reason_beyond_the_peek_limit",
+      param: "input",
+    },
+  });
+  const native = await mockServer(async (request, response) => {
+    await bodyJson(request);
+    response.writeHead(400, { "Content-Type": "application/json" });
+    response.end(upstreamBody);
+  });
+  const testRoot = mkdtempSync(path.join(os.tmpdir(), "router-native-oversized-error-"));
+  const catalogPath = path.join(testRoot, "merged-models.json");
+  writeFileSync(catalogPath, JSON.stringify({
+    models: [{
+      slug: "gpt-native-fixture",
+      context_window: 10_000,
+      auto_compact_token_limit: 8_000,
+    }],
+  }));
+  const routerPort = await openPort();
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_ROUTER_CATALOG: catalogPath,
+    CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}`,
+    CODEX_ROUTER_MAX_BUFFERED_RESPONSE_BYTES: "16",
+  });
+  try {
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+    const response = await fetch(`${routerBase(routerPort)}/responses`, {
+      method: "POST",
+      headers: { Authorization: "Bearer native-test", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-native-fixture",
+        input: [{ type: "message", role: "user", content: "x".repeat(40_000) }],
+        stream: false,
+      }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(await response.text(), upstreamBody);
+  } finally {
+    await stopChild(router);
+    await closeServer(native.server);
+    rmSync(testRoot, { recursive: true, force: true });
   }
 });
 
@@ -1626,7 +1765,16 @@ test("router hands the native backend a compressed body instead of inflated JSON
     for await (const chunk of request) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
     const encoding = request.headers["content-encoding"];
-    const decoded = encoding === "zstd" ? zstdDecompressSync(raw) : raw;
+    let decoded;
+    try {
+      decoded = encoding === "zstd" ? zstdDecompressSync(raw, {
+        params: { [zlibConstants.ZSTD_d_windowLogMax]: 19 },
+      }) : raw;
+    } catch (error) {
+      seen.push({ encoding, decodeError: error.code });
+      json(response, 400, { detail: "Bad Request" });
+      return;
+    }
     seen.push({ encoding, wireBytes: raw.length, payload: JSON.parse(decoded.toString("utf8")) });
     json(response, 200, { id: "ok", output: [] });
   });
@@ -1643,13 +1791,19 @@ test("router hands the native backend a compressed body instead of inflated JSON
     // A real turn: far past the threshold, and compressible the way a
     // conversation is rather than the way a run of one character is.
     const text = Array.from(
-      { length: 4_000 },
+      { length: 40_000 },
       (_, index) => `line ${index}: the quick brown fox jumps over the lazy dog`,
     ).join("\n");
     const big = JSON.stringify({
       model: "gpt-5.6-sol",
       input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }],
     });
+    // Negative control: the original encoder's frame exceeds this decoder's
+    // 512 KiB window, even though an unconstrained local round trip succeeds.
+    const oldFrame = zstdCompressSync(Buffer.from(big));
+    assert.throws(() => zstdDecompressSync(oldFrame, {
+      params: { [zlibConstants.ZSTD_d_windowLogMax]: 19 },
+    }), /Frame requires too much memory/);
 
     const response = await fetch(`${routerBase(routerPort)}/responses`, {
       method: "POST",

@@ -670,6 +670,21 @@ Registering an ID by name does not prove inference or tool-call compatibility.
 Endpoint configuration is still validated; a registered ID that the provider
 does not serve fails at request time and can be removed again.
 
+New models on a Responses endpoint get a **Fast** option in Codex when the
+catalog advertises `priority` or Fast. For an endpoint that publishes IDs
+without capabilities, declare the literal model ID prefix that you know
+supports priority:
+
+```sh
+./bin/model-router codex providers generic edit my-endpoint --priority-model-prefix cx/gpt-
+```
+
+Repeat `--priority-model-prefix` to set more than one prefix, or use
+`--clear-priority-model-prefixes` to clear the list. Prefixes also apply to
+models added by name. They apply only to new imports and do not change your
+Codex speed preference. An explicit catalog entry without Fast takes
+precedence over the prefix.
+
 An endpoint reached with **no credential** is the one thing a registry fragment
 cannot introduce on its own. Its address has to be allowlisted in
 `src/model-registry.mjs`, exactly as an anonymous provider's is, because

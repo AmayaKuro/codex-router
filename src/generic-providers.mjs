@@ -106,8 +106,11 @@ export function updateGenericProvider(id, patch) {
   mutateProviders((current) => {
     const existing = current.find((entry) => entry.id === providerId);
     if (!existing) throw new Error(`Unknown generic provider: ${id}`);
+    const endpointChanged =
+      (patch.baseUrl !== undefined && text(patch.baseUrl).replace(/\/+$/, "") !== existing.baseUrl) ||
+      (patch.adapter !== undefined && text(patch.adapter) !== existing.adapter);
     updated = validateGenericProvider(
-      { ...existing, ...patch, id: existing.id },
+      { ...existing, ...(endpointChanged ? { priorityModelPrefixes: [] } : {}), ...patch, id: existing.id },
       { existingId: existing.id, reservedProviderIds: PROVIDERS },
     );
     return current.map((entry) => entry.id === existing.id ? updated : entry);
@@ -537,6 +540,7 @@ function cliUsage() {
   throw new Error(
     "Usage: providers generic list [--json] | add ID --name NAME --base-url URL " +
       "[--adapter openai-chat|openai-responses|openai-completions] [--transport http|websocket] " +
+      "[--priority-model-prefix PREFIX] [--clear-priority-model-prefixes] " +
       "[--header Name=Value] " +
       "[--credential-ref cred_ID] [--description TEXT] [--allow-private] | edit ID [options] | show ID [--json] | " +
       "enable ID | disable ID | remove ID | test ID [--json]. Descriptor mutations also accept --no-apply only while no curated routes exist. " +
@@ -572,6 +576,10 @@ export async function runGenericProviderCli(args = process.argv.slice(3), { outp
     }
     if (args.includes("--allow-private")) patch.allowPrivate = true;
     if (args.includes("--public-only")) patch.allowPrivate = false;
+    const priorityModelPrefixes = optionValues(args, "--priority-model-prefix");
+    if (priorityModelPrefixes.length || args.includes("--clear-priority-model-prefixes")) {
+      patch.priorityModelPrefixes = priorityModelPrefixes;
+    }
     const headerValues = optionValues(args, "--header").filter((value) => value !== undefined);
     if (headerValues.length) patch.headers = Object.fromEntries(headerValues.map(parseHeader));
     const provider = action === "add" ? addGenericProvider(patch) : updateGenericProvider(id, patch);

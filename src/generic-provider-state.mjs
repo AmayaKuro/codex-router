@@ -218,6 +218,11 @@ export function validateGenericProvider(input, { existingId, reservedProviderIds
       "transport websocket requires adapter openai-responses; the Responses WebSocket protocol carries Responses requests only.",
     );
   }
+  const priorityModelPrefixes = input.priorityModelPrefixes ?? [];
+  if (!Array.isArray(priorityModelPrefixes) || priorityModelPrefixes.length > 16 ||
+      priorityModelPrefixes.some((prefix) => typeof prefix !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(prefix))) {
+    throw new Error("priorityModelPrefixes must contain at most 16 literal model ID prefixes.");
+  }
   const allowPrivate = input.allowPrivate === undefined ? false : input.allowPrivate;
   if (typeof allowPrivate !== "boolean") throw new Error("allowPrivate must be a boolean.");
   const { baseUrl } = validateEndpoint(input.baseUrl, allowPrivate);
@@ -235,6 +240,7 @@ export function validateGenericProvider(input, { existingId, reservedProviderIds
     ...(description ? { description } : {}),
     baseUrl,
     adapter,
+    ...(priorityModelPrefixes.length ? { priorityModelPrefixes: [...new Set(priorityModelPrefixes)] } : {}),
     ...(transport === "websocket" ? { transport } : {}),
     headers,
     ...(credentialRef ? { credentialRef } : {}),
@@ -304,6 +310,7 @@ export function genericProviderRuntimeDescriptor(provider) {
     ownedBy: value.id,
     baseUrl: value.baseUrl,
     adapter: value.adapter,
+    ...(value.priorityModelPrefixes ? { priorityModelPrefixes: Object.freeze(value.priorityModelPrefixes) } : {}),
     ...(value.transport === "websocket" ? { transport: value.transport } : {}),
     protocol: value.adapter === "openai-responses" ? "openai-responses" : "openai",
     // Raw static header values stay inside the request boundary and never

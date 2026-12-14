@@ -31,6 +31,7 @@ export const MODEL_METADATA_FIELDS = Object.freeze([
   "reasoningLevels",
   "supportsVision",
   "supportsSearch",
+  "supportsPriority",
   "cost",
   "requestProfile",
 ]);
@@ -148,7 +149,7 @@ export function normalizeModelMetadata(value, { upstreamId } = {}) {
   if (has(value, "contextWindow")) result.contextWindow = finitePositiveInteger(value.contextWindow, "contextWindow");
   if (has(value, "inputModalities")) result.inputModalities = normalizeModalities(value.inputModalities, "inputModalities");
   if (has(value, "outputModalities")) result.outputModalities = normalizeModalities(value.outputModalities, "outputModalities");
-  for (const field of ["supportsTools", "supportsReasoning", "supportsVision", "supportsSearch"]) {
+  for (const field of ["supportsTools", "supportsReasoning", "supportsVision", "supportsSearch", "supportsPriority"]) {
     if (has(value, field)) result[field] = normalizeBoolean(value[field], field);
   }
   if (has(value, "reasoningLevels")) result.reasoningLevels = normalizeReasoningLevels(value.reasoningLevels);
@@ -242,6 +243,16 @@ export function modelMetadataFromProviderRecord(record, { trusted = false } = {}
   const search = boolFrom(record, ["supports_search", "supportsSearch", "web_search"])
     ?? boolFrom(capabilities, ["supports_search", "supportsSearch", "web_search"]);
   if (search !== undefined) metadata.supportsSearch = search;
+
+  const serviceTiers = record.service_tiers;
+  const speedTiers = record.additional_speed_tiers;
+  const priority = boolFrom(record, ["supportsPriority"]);
+  if (priority !== undefined) metadata.supportsPriority = priority;
+  else if (Array.isArray(serviceTiers) || Array.isArray(speedTiers)) {
+    metadata.supportsPriority =
+      (Array.isArray(serviceTiers) && serviceTiers.some((tier) => tier === "priority" || tier?.id === "priority")) ||
+      (Array.isArray(speedTiers) && speedTiers.includes("fast"));
+  }
 
   const pricing = record.pricing ?? record.cost;
   if (pricing && typeof pricing === "object" && !Array.isArray(pricing)) {

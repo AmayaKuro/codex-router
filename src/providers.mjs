@@ -85,7 +85,7 @@ import {
 } from "./model-overlay-publication.mjs";
 import {
   USER_MODELS_PATH,
-  importedServiceTiers,
+  importedServiceTierMetadata,
   readUserModels,
   userModelEntry,
   writeUserModels,
@@ -291,12 +291,11 @@ async function runGenericAddModelCommand(args, {
       if (current.some((model) => model.provider === providerId && model.upstreamModel === modelId)) {
         throw new Error(`${modelId} is already a curated ${descriptor.displayName} model.`);
       }
-      const serviceTiers = importedServiceTiers(getGenericProvider(providerId), modelId);
       entry = userModelEntry({
         providerId,
         upstreamId: modelId,
         priority: 100 + current.filter((model) => model.provider === providerId).length,
-        ...(serviceTiers ? { metadata: { serviceTiers } } : {}),
+        metadata: importedServiceTierMetadata(getGenericProvider(providerId)),
       });
       if (current.some((model) => model.slug === entry.slug || model.gatewayModel === entry.gatewayModel)) {
         throw new Error(`${entry.slug} collides with an existing routed model.`);

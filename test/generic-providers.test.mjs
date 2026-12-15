@@ -275,6 +275,8 @@ test("generic provider add-model registers an unlisted model id and picks it", a
     id: providerId,
     displayName: "Generic Named Model",
     baseUrl: "https://provider.example.test/v1",
+    adapter: "openai-responses",
+    priorityModelPrefixes: ["private-preview-"],
   });
   const transact = async ({ mutate, applyPublication }) => {
     await mutate();
@@ -289,6 +291,8 @@ test("generic provider add-model registers an unlisted model id and picks it", a
   assert.equal(stored.provider, providerId);
   assert.equal(stored.upstreamModel, "private-preview-1");
   assert.equal(stored.listed, true);
+  assert.equal(Object.hasOwn(stored, "defaultServiceTier"), false);
+  assert.deepEqual(stored.serviceTiers.map((tier) => tier.id), ["priority"]);
   await assert.rejects(
     runGenericCommand(
       ["add-model", providerId, "private-preview-1"],

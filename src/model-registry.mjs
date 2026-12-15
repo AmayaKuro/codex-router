@@ -848,6 +848,12 @@ function modelProblem(model, providers, slugs, gatewayModels) {
       return `model ${model.slug} has duplicate serviceTiers`;
     }
   }
+  if (
+    model.defaultServiceTier !== undefined &&
+    !model.serviceTiers?.some((tier) => tier.id.trim() === model.defaultServiceTier)
+  ) {
+    return `model ${model.slug} has an invalid defaultServiceTier`;
+  }
   if (model.repetitionGuard !== undefined && typeof model.repetitionGuard !== "boolean") {
     return `model ${model.slug} has an invalid repetitionGuard flag`;
   }

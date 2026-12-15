@@ -16,7 +16,7 @@ import {
   USER_MODELS_PATH,
   defaultUserModelDescription,
   hasDefaultUserModelReasoning,
-  importedServiceTiers,
+  importedServiceTierMetadata,
   readUserModels,
   userModelEntry,
   userModelEntryFromCatalog,
@@ -540,13 +540,13 @@ async function main() {
   );
 
   const metadataFor = (id) => {
-    const serviceTiers = provider.generic === true
-      ? importedServiceTiers(provider, id, discoveredMetadata.get(id)?.supportsPriority)
+    const serviceTierMetadata = provider.generic === true
+      ? importedServiceTierMetadata(provider, discoveredMetadata.get(id)?.supportsPriority)
       : undefined;
     const metadata = {
       ...(flagEfforts || {}),
       ...(discovery.free?.includes(id) ? { isFree: true } : {}),
-      ...(serviceTiers ? { serviceTiers } : {}),
+      ...serviceTierMetadata,
     };
     // The served catalog value wins when present. OpenCode's exact documented
     // free-model size is the fallback for its id-only Zen catalog; every other

@@ -232,6 +232,50 @@ test("invalid generic state fails closed while built-in providers remain usable"
   }
 });
 
+test("generic Responses imports offer Fast when support is unknown and default to it when advertised", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "generic-runtime-priority-"));
+  const providersFile = path.join(directory, "generic-providers.json");
+  const userModelsFile = path.join(directory, "user-models.json");
+  const fixtureFile = path.join(directory, "models.json");
+  const env = environment(directory, providersFile, userModelsFile);
+  try {
+    writeFileSync(providersFile, JSON.stringify({
+      version: 1,
+      providers: [provider("runtime-responses", "openai-responses", {
+        priorityModelPrefixes: ["known/"],
+      })],
+    }));
+    writeFileSync(fixtureFile, JSON.stringify({ data: [
+      { id: "other/fast", service_tiers: [{ id: "priority" }] },
+      { id: "known/id-only" },
+      { id: "known/standard", service_tiers: [] },
+      { id: "other/id-only" },
+    ] }));
+    const ids = ["other/fast", "known/id-only", "known/standard", "other/id-only"];
+    const curation = spawnSync(process.execPath, [
+      "src/curate-models.mjs", "runtime-responses", "--fixture", fixtureFile,
+      "--models", ids.join(","), "--no-apply",
+    ], { cwd: root, env, encoding: "utf8" });
+    assert.equal(curation.status, 0, curation.stderr);
+    const published = runJson(`
+      const { MODEL_BY_SLUG } = await import("./src/model-registry.mjs");
+      const { routedModel } = await import("./src/catalog.mjs");
+      process.stdout.write(JSON.stringify(${JSON.stringify(ids)}.map((id) => {
+        const model = routedModel({}, MODEL_BY_SLUG.get("runtime-responses/" + id));
+        return [model.default_service_tier, model.service_tiers.map((tier) => tier.id)];
+      })));
+    `, env);
+    assert.deepEqual(published, [
+      ["priority", ["priority"]],
+      [null, ["priority"]],
+      [null, []],
+      [null, ["priority"]],
+    ]);
+  } finally {
+    if (existsSync(directory)) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("generic discovery stays non-authoritative and curation stores only explicit closed profiles", () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "generic-runtime-curation-"));
   const providersFile = path.join(directory, "generic-providers.json");
@@ -247,6 +291,7 @@ test("generic discovery stays non-authoritative and curation stores only explici
       {
         id: "vendor/model-a",
         context_length: 200_000,
+        supportsPriority: true,
         thinking_levels: ["low", "medium", "high"],
         supported_reasoning_efforts: ["low", "medium", "high"],
         supported_reasoning_levels: [
@@ -307,6 +352,7 @@ test("generic discovery stays non-authoritative and curation stores only explici
       "runtime-chat/vendor/model-b",
     ]);
     assert.ok(stored.every((model) => model.requestProfile === "codex-encrypted-schema"));
+    assert.ok(stored.every((model) => model.serviceTiers === undefined && model.defaultServiceTier === undefined));
     assert.deepEqual(stored.map((model) => model.contextWindow), [200_000, 400_000]);
     assert.deepEqual(stored[0].reasoningLevels, fixture.data[0].supported_reasoning_levels);
     assert.equal(stored[0].defaultEffort, "high");

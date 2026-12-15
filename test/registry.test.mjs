@@ -1387,16 +1387,16 @@ test("a checked-in upgrade prompt with an unresolvable target fails the registry
   }
 });
 
-test("serviceTiers require unique non-empty ids and names", async () => {
+test("serviceTiers require unique non-empty ids and names, and a default must match a tier", async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const nodePath = (await import("node:path")).default;
   const { spawnSync } = await import("node:child_process");
   const dir = mkdtempSync(nodePath.join(tmpdir(), "registry-service-tiers-test-"));
-  const load = (serviceTiers) => {
+  const load = (serviceTiers, defaultServiceTier) => {
     const registry = readRegistryDocument("config");
     registry.models = [
-      { ...registry.models[0], serviceTiers },
+      { ...registry.models[0], serviceTiers, defaultServiceTier },
       ...registry.models.slice(1),
     ];
     const registryPath = nodePath.join(dir, "providers.json");
@@ -1414,7 +1414,10 @@ test("serviceTiers require unique non-empty ids and names", async () => {
       load([{ id: "priority", name: "Fast" }, { id: " priority ", name: "Again" }]).stderr,
       /duplicate serviceTiers/,
     );
-    const valid = load([{ id: "priority", name: "Fast" }]);
+    assert.match(load(undefined, "priority").stderr, /invalid defaultServiceTier/);
+    const tiers = [{ id: "priority", name: "Fast" }];
+    assert.match(load(tiers, "unknown").stderr, /invalid defaultServiceTier/);
+    const valid = load(tiers, "priority");
     assert.equal(valid.status, 0, valid.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });

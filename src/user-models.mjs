@@ -64,6 +64,7 @@ const METADATA_FIELDS = new Set([
   "reasoningLevels",
   "defaultEffort",
   "serviceTiers",
+  "defaultServiceTier",
   "supportsSearchHistory",
   "supportsReasoningSummaries",
   "defaultReasoningSummary",
@@ -130,12 +131,12 @@ export function defaultUserModelDescription(providerId) {
   return `User-curated ${providerId} model; conservative default metadata that can be edited in the user model file.`;
 }
 
-export function importedServiceTiers(provider, upstreamId, supportsPriority) {
-  if (provider.adapter !== "openai-responses") return undefined;
-  if (!(supportsPriority ?? provider.priorityModelPrefixes?.some((prefix) => upstreamId.startsWith(prefix)))) {
-    return undefined;
-  }
-  return [{ id: "priority", name: "Fast", description: "Request priority processing when available." }];
+export function importedServiceTierMetadata(provider, supportsPriority) {
+  if (provider.adapter !== "openai-responses" || supportsPriority === false) return undefined;
+  return {
+    serviceTiers: [{ id: "priority", name: "Fast", description: "Request priority processing when available." }],
+    ...(supportsPriority === true ? { defaultServiceTier: "priority" } : {}),
+  };
 }
 
 export function userModelEntry({ providerId, upstreamId, requestProfile, reasoningTagPolicy, priority, metadata }) {

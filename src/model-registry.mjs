@@ -619,6 +619,9 @@ function normalizedModel(model, provider, { curated = false } = {}) {
   if (!provider?.perModelEndpoint) return Object.freeze(presented);
   return Object.freeze({
     ...presented,
+    ...(provider.id === "custom" && presented.inputModalities === undefined
+      ? { inputModalities: Object.freeze(["text", "image"]) }
+      : {}),
     endpoint: Object.freeze({
       ...presented.endpoint,
       id: presented.slug,
@@ -942,9 +945,12 @@ function modelProblem(model, providers, slugs, gatewayModels) {
       return `listed model ${model.slug} has an invalid maxOutputTokens`;
     }
     if (
-      !Array.isArray(model.inputModalities) ||
-      model.inputModalities.length === 0 ||
-      model.inputModalities.some((value) => !["text", "image"].includes(value))
+      !(provider.id === "custom" && model.inputModalities === undefined) &&
+      (
+        !Array.isArray(model.inputModalities) ||
+        model.inputModalities.length === 0 ||
+        model.inputModalities.some((value) => !["text", "image"].includes(value))
+      )
     ) {
       return `listed model ${model.slug} requires supported inputModalities`;
     }

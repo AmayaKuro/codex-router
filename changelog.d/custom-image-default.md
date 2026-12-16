@@ -1,0 +1,1 @@
+- **Models under Custom accept image input by default when no input modalities are declared.** Eligible routes can be used as Vision Bridge engines. Declare `inputModalities: ["text"]` on a Custom model whose endpoint does not accept images. Other providers keep their existing defaults.

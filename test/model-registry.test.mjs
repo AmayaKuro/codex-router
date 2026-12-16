@@ -32,6 +32,7 @@ function fixture(t) {
       return spawnSync(process.execPath, ["--input-type=module", "-e", `
         const registry = await import('./src/model-registry.mjs');
         const { reasoningTagOptionsForRoute } = await import('./src/reasoning-tag-policy.mjs');
+        const { rankVisionEngines } = await import('./src/vision-bridge.mjs');
         process.stdout.write(JSON.stringify({
           models: registry.MODELS.map(model => ({ slug: model.slug,
             policy: model.reasoningTagPolicy, options: reasoningTagOptionsForRoute(model),
@@ -39,9 +40,11 @@ function fixture(t) {
           warnings: registry.USER_MODEL_WARNINGS,
           skipped: [...registry.USER_MODELS_SKIPPED],
           rawModels: registry.readRegistryDocument().models,
+          visionEngines: rankVisionEngines(registry.LISTED_MODELS).map(model => model.slug),
           routes: Object.fromEntries([...registry.MODEL_BY_SLUG].map(([slug, model]) => [slug, {
             slug: model.slug, gatewayModel: model.gatewayModel,
             endpointId: registry.endpointForModel(model)?.id,
+            inputModalities: model.inputModalities,
             baseUrl: registry.endpointForModel(model)?.baseUrl,
             gatewayBaseUrl: registry.endpointForModel(registry.MODEL_BY_GATEWAY_ID.get(model.gatewayModel))?.baseUrl,
           }])),
@@ -54,6 +57,23 @@ function fixture(t) {
     },
   };
 }
+
+test("custom routes default to image input only when modalities are omitted", (t) => {
+  const unspecified = customModel("unspecified");
+  delete unspecified.inputModalities;
+  const overlay = customModel("overlay");
+  delete overlay.inputModalities;
+  const result = fixture(t).load({
+    models: [unspecified, customModel("text-only")],
+    users: [overlay],
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { routes, visionEngines } = JSON.parse(result.stdout);
+  assert.deepEqual(routes["custom/unspecified"].inputModalities, ["text", "image"]);
+  assert.deepEqual(routes["custom/overlay"].inputModalities, ["text", "image"]);
+  assert.deepEqual(routes["custom/text-only"].inputModalities, ["text"]);
+  assert.deepEqual(visionEngines, ["custom/overlay", "custom/unspecified"]);
+});
 
 test("static registry round-trips tag policy into effective Responses routes", (t) => {
   const models = [customModel("default"), customModel("preserve", "preserve"),
@@ -121,6 +141,7 @@ test("a custom endpoint keeps its destination when a preset has the same upstrea
     slug: local.slug,
     gatewayModel: local.gatewayModel,
     endpointId: local.slug,
+    inputModalities: ["text"],
     baseUrl: local.endpoint.baseUrl,
     gatewayBaseUrl: local.endpoint.baseUrl,
   });

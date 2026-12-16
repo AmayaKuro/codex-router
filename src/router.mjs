@@ -142,6 +142,7 @@ import {
   clearAutoReviewExhaustion,
   isAutoReviewModel,
   readAutoReviewFallback,
+  readDedicatedReviewer,
   recordAutoReviewExhaustion,
 } from "./auto-review-fallback.mjs";
 import {
@@ -4704,6 +4705,25 @@ async function handleResponses(request, response, requestUrl) {
     // them to the configured routed model; a target that is unknown or whose
     // provider is hidden leaves the turn native rather than trading a quota
     // failure for a routing error.
+    const dedicatedReviewer = !registeredRoute && isAutoReviewModel(requestedModel)
+      ? readDedicatedReviewer()
+      : null;
+    if (dedicatedReviewer) {
+      if (COMPATIBILITY_DISABLED_MODELS.has(dedicatedReviewer)) {
+        writeJson(response, 409, compatibilityLayerError(dedicatedReviewer));
+        return;
+      }
+      const reviewer = MODEL_BY_SLUG.get(dedicatedReviewer);
+      if (!reviewer || !routeProviderEnabled(reviewer.provider) || isFreePoolModel(reviewer)) {
+        writeJson(response, 503, { error: {
+          type: "invalid_request_error",
+          code: "dedicated_reviewer_unavailable",
+          message: "The dedicated review model is unavailable. Select an enabled model in Control Center Settings.",
+        } });
+        return;
+      }
+      registeredRoute = reviewer;
+    }
     if (!registeredRoute && requestedModel) {
       const redirectSlug = readNativeRedirect();
       if (COMPATIBILITY_DISABLED_MODELS.has(redirectSlug)) {
@@ -4906,7 +4926,7 @@ async function handleResponses(request, response, requestUrl) {
         route,
         controller.signal,
         compactV2,
-        { allowFailover: !exactRouteProbe, observation: {
+        { allowFailover: !exactRouteProbe && !dedicatedReviewer, observation: {
           prepared: (body, attemptRoute) => setRoutingDiagnostics({
             usageDiagnostics: routedUsageDiagnostics(body, attemptRoute), providerTools: body.tools,
           }),
@@ -5029,7 +5049,7 @@ async function handleResponses(request, response, requestUrl) {
       // less than the request it avoids. The cooldown expires by itself, so
       // the operator's chosen model comes back without anyone doing anything.
       const settings = readFailoverSettings();
-      const cooled = !exactRouteProbe && !freePool && settings.enabled
+      const cooled = !exactRouteProbe && !dedicatedReviewer && !freePool && settings.enabled
         ? providerCooldown(route.provider)
         : undefined;
       if (cooled) {
@@ -5438,7 +5458,7 @@ async function handleResponses(request, response, requestUrl) {
           activityStatus = 429;
           return;
         }
-      } else if (!freePool && !upstream.ok && verdict.swap && !exactRouteProbe) {
+      } else if (!freePool && !upstream.ok && verdict.swap && !exactRouteProbe && !dedicatedReviewer) {
         // Believe the provider about when it will be back before trying anyone
         // else, so the next turn skips it instead of paying for the same
         // rejection again.

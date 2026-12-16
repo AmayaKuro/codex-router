@@ -295,6 +295,13 @@ export function SettingsPage({ target, health, presence, chatgptSession, account
     ? [...RETENTION_CHOICES, aging.retentionTtlDays].sort((left, right) => left - right)
     : RETENTION_CHOICES;
 
+  const reviewer = target?.modelSettings?.dedicatedReviewer;
+  const reviewerCandidates = reviewer?.candidates ?? [];
+  const reviewerModel = reviewer?.model ?? "";
+  const [savingReviewer, setSavingReviewer] = useState(false);
+  const reviewerValues = useMemo(() => new Map([["reviewer", reviewerModel]]), [reviewerModel]);
+  const optimisticReviewer = useOptimisticValues(reviewerValues, runAction);
+
   const bridge = target?.modelSettings?.visionBridge;
   const toggleStates = useMemo(() => new Map([
     ["signed-routing", target?.signedRouting === true],
@@ -543,6 +550,32 @@ export function SettingsPage({ target, health, presence, chatgptSession, account
         </div>
 
         <div className="page-stack">
+            <section className="panel-section">
+              <SectionHeading title={t("settings.reviewer.title")} description={t("settings.reviewer.description")} />
+              <div className="settings-list">
+                <div className="setting-row">
+                  <label htmlFor="dedicated-reviewer"><strong>{t("settings.reviewer.model")}</strong></label>
+                  <select id="dedicated-reviewer" value={optimisticReviewer.value("reviewer", reviewerModel)} disabled={!api || !reviewer || savingReviewer} onChange={(event) => {
+                    if (!api) return;
+                    const slug = event.currentTarget.value || null;
+                    setSavingReviewer(true);
+                    void optimisticReviewer.mutate("reviewer", slug ?? "", t("settings.reviewer.model"), async () => {
+                      try {
+                        await api.setDedicatedReviewer(slug);
+                      } finally {
+                        setSavingReviewer(false);
+                      }
+                    });
+                  }}>
+                    <option value="">{t("settings.reviewer.default")}</option>
+                    {reviewerModel && !reviewerCandidates.some(({ slug }) => slug === reviewerModel) && (
+                      <option value={reviewerModel} disabled>{reviewerModel} ({t("settings.reviewer.unavailable")})</option>
+                    )}
+                    {reviewerCandidates.map(({ slug, displayName }) => <option key={slug} value={slug}>{displayName} ({slug})</option>)}
+                  </select>
+                </div>
+              </div>
+            </section>
           <section className="panel-section">
             <SectionHeading title={t("settings.vision.title")} description={t("settings.vision.description")} />
             {bridge ? (

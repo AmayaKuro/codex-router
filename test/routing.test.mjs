@@ -9290,6 +9290,53 @@ test("an exhausted native reviewer moves later approvals to the configured revie
   }
 });
 
+test("dedicated codex-auto-review uses its own route from the first review", async () => {
+  const nativeModels = [];
+  const routedModels = [];
+  const native = await mockServer(async (request, response) => {
+    nativeModels.push((await bodyJson(request)).model);
+    json(response, 200, { route: "native" });
+  });
+  const gateway = await mockServer(async (request, response) => {
+    routedModels.push((await bodyJson(request)).model);
+    json(response, 200, { decision: "deny" });
+  });
+  const routerPort = await openPort();
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), "dedicated-review-routing-"));
+  writeFileSync(path.join(stateDir, "auto-review-fallback.json"), JSON.stringify({
+    version: 1, mode: "always", model: "kimi-oauth/k3",
+  }));
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}/backend-api/codex`,
+    CODEX_ROUTER_GATEWAY_BASE_URL: `http://127.0.0.1:${gateway.port}/v1`,
+    CODEX_ROUTER_STATE_DIR: stateDir,
+    CODEX_ROUTER_QUIET: "1",
+  });
+  const send = async (model) => {
+    const response = await fetch(`${routerBase(routerPort)}/responses`, {
+      method: "POST",
+      headers: { Authorization: "Bearer CODEX_CALLER_SECRET", "Content-Type": "application/json" },
+      body: JSON.stringify({ model, input: "review synthetic command" }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  try {
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+    assert.equal((await send("codex-auto-review")).decision, "deny");
+    assert.equal((await send("gpt-5.6-luna")).route, "native");
+    assert.equal((await send("codex-auto-review")).decision, "deny");
+    assert.deepEqual(nativeModels, ["gpt-5.6-luna"]);
+    assert.deepEqual(routedModels, ["kimi-oauth-k3", "kimi-oauth-k3"]);
+  } finally {
+    await stopChild(router);
+    await closeServer(native.server);
+    await closeServer(gateway.server);
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
 test("an oversized native-review error survives a bounded classifier peek", async () => {
   const diagnostic = JSON.stringify({ error: { message: "synthetic diagnostic ".repeat(64) } });
   let submissions = 0;

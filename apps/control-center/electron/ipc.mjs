@@ -1998,6 +1998,12 @@ export function registerIpcHandlers({
     return runJson(["local-models", "runtime", value, "--yes"], { timeoutMs: 5 * 60_000 });
   });
 
+  handleAction("setDedicatedReviewer", async ({ slug } = {}) => runJson(
+    slug === null
+      ? ["auto-review-fallback", "clear"]
+      : ["auto-review-fallback", "set-always", stringValue(slug, "Review model", MODEL_SLUG)],
+  ));
+
   handleAction("setVisionBridgeEnabled", async ({ enabled } = {}) => {
     if (typeof enabled !== "boolean") throw new Error("enabled must be boolean.");
     return runJson(["vision-bridge", enabled ? "on" : "off"], { timeoutMs: CATALOG_MUTATION_TIMEOUT_MS });

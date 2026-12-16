@@ -423,6 +423,10 @@ async function emitProbe() {
               subagents: subagentSettings,
               picker: modelPickerSnapshot(),
               toolResultAging: toolResultAgingSnapshot(),
+              dedicatedReviewer: {
+                model: (await import("./auto-review-fallback.mjs")).readDedicatedReviewer(),
+                candidates: selectedConfiguredListedModels().filter((model) => model.slug !== "free/auto").map(({ slug, displayName }) => ({ slug, displayName })),
+              },
               compatibilityLayer: (await import("./compatibility-layer-state.mjs")).readCompatibilityLayerSettings(),
               localModels: {
                 ...localModelsSnapshot({
@@ -3095,6 +3099,14 @@ async function handleAutoReviewFallback(action, value) {
     clearAutoReviewFallback,
     setAutoReviewFallback,
   } = await import("./auto-review-fallback.mjs");
+  if (action === "set-always") {
+    const { selectedConfiguredListedModels } = await import("./provider-selection.mjs");
+    if (value === "free/auto" || !selectedConfiguredListedModels().some((model) => model.slug === value)) {
+      throw new Error("Choose an enabled routed model for automatic reviews.");
+    }
+    process.stdout.write(`${JSON.stringify(setAutoReviewFallback(value, { always: true }))}\n`);
+    return;
+  }
   if (!action || action === "status") {
     process.stdout.write(`${JSON.stringify(autoReviewFallbackSnapshot())}\n`);
     return;
@@ -3104,7 +3116,7 @@ async function handleAutoReviewFallback(action, value) {
     return;
   }
   if (action !== "set") {
-    throw new Error("Usage: control auto-review-fallback status|set <routed-model-slug>|clear");
+    throw new Error("Usage: control auto-review-fallback status|set <routed-model-slug>|set-always <routed-model-slug>|clear");
   }
   if (!(await knownModelSlug(value))) {
     throw new Error(`Unknown routed model slug: ${value}`);

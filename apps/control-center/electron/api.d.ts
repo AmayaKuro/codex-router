@@ -206,6 +206,7 @@ export interface RouterControl {
   setLocalModelEnabled(model: string, enabled: boolean): Promise<unknown>;
   benchmarkLocalModel(model: string): Promise<unknown>;
   controlLocalRuntime(action: "start" | "update"): Promise<unknown>;
+  setDedicatedReviewer(slug: string | null): Promise<unknown>;
   setVisionBridgeEnabled(enabled: boolean): Promise<unknown>;
   setVisionBridgeEngine(engine: string, effort?: VisionEffort): Promise<unknown>;
   setVisionBridgeEffort(effort: VisionEffort): Promise<unknown>;

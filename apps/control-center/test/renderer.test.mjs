@@ -841,6 +841,10 @@ test("the production renderer exposes model discovery and picker actions", { tim
       true,
     );
     await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+    const reviewer = page.getByLabel("Review model", { exact: true });
+    assert.equal(await reviewer.isVisible(), true);
+    assert.equal(await reviewer.inputValue(), "");
+    assert.equal(await reviewer.isDisabled(), true);
 
     // Harness is one client per row, in the product order the operator uses,
     // and the shared metadata index continues into Context Manager.

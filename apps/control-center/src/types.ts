@@ -254,6 +254,7 @@ export interface RouterTarget {
     picker: { hidden: string[]; visible?: string[]; hasExplicitVisibility?: boolean; path?: string };
     localModels: LocalModelsSnapshot;
     visionBridge: VisionBridgeSnapshot;
+    dedicatedReviewer?: { model: string | null; candidates: Array<{ slug: string; displayName: string }> };
     toolResultAging?: ToolResultAgingSnapshot;
   };
 }
@@ -887,6 +888,7 @@ export interface RouterControlApi {
   setLocalModelEnabled(model: string, enabled: boolean): Promise<unknown>;
   benchmarkLocalModel(model: string): Promise<unknown>;
   controlLocalRuntime(action: "start" | "update"): Promise<unknown>;
+  setDedicatedReviewer(slug: string | null): Promise<unknown>;
   setVisionBridgeEnabled(enabled: boolean): Promise<VisionBridgeSnapshot>;
   setVisionBridgeEngine(engine: string, effort?: string): Promise<VisionBridgeSnapshot>;
   setVisionBridgeEffort(effort: string): Promise<VisionBridgeSnapshot>;

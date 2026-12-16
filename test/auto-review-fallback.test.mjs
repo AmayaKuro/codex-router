@@ -22,6 +22,7 @@ const {
   isAutoReviewModel,
   readAutoReviewFallback,
   recordAutoReviewExhaustion,
+  readDedicatedReviewer,
   setAutoReviewFallback,
 } = await import("../src/auto-review-fallback.mjs");
 
@@ -74,6 +75,18 @@ test("the configured reviewer round-trips through protected state", () => {
   assert.equal(snapshot.reviewer, AUTO_REVIEW_MODEL);
   assert.equal(autoReviewFallbackEngaged(), false);
   assert.equal(privateFileIsProtected(AUTO_REVIEW_FALLBACK_PATH), true);
+});
+
+test("an explicit dedicated reviewer is active without an exhaustion window", () => {
+  try {
+    const result = setAutoReviewFallback("deepseek/deepseek-flash", { always: true });
+    assert.equal(result.reviewer, "deepseek/deepseek-flash");
+    assert.equal(result.nativeExhaustedUntil, null);
+    assert.equal(readDedicatedReviewer(), "deepseek/deepseek-flash");
+  } finally {
+    setAutoReviewFallback("kimi-oauth/k3");
+  }
+  assert.equal(readDedicatedReviewer(), null);
 });
 
 test("a quota refusal engages the fallback for the window the upstream named", () => {

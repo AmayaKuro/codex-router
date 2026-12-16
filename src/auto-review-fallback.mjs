@@ -52,6 +52,13 @@ export function isAutoReviewModel(slug) {
   return String(slug || "").trim() === AUTO_REVIEW_MODEL;
 }
 
+export function readDedicatedReviewer() {
+  const document = readDocument();
+  return document?.mode === "always" && typeof document.model === "string"
+    ? document.model.trim() || null
+    : null;
+}
+
 export function readAutoReviewFallback({ now } = {}) {
   const document = readDocument();
   const model = typeof document?.model === "string" ? document.model.trim() : "";
@@ -76,7 +83,7 @@ export function autoReviewFallbackEngaged({ now } = {}) {
   return Boolean(state.model && state.exhaustedUntil);
 }
 
-export function setAutoReviewFallback(slug) {
+export function setAutoReviewFallback(slug, { always = false } = {}) {
   const value = String(slug || "").trim();
   if (!value) throw new Error("A routed model slug is required.");
   if (!value.includes("/")) {
@@ -85,7 +92,7 @@ export function setAutoReviewFallback(slug) {
     throw new Error(`"${value}" is not a routed model slug. Use the provider/model form.`);
   }
   const existing = readDocument() ?? {};
-  writeDocument({ ...existing, model: value });
+  writeDocument(always ? { model: value, mode: "always" } : { ...existing, model: value, mode: "quota" });
   return autoReviewFallbackSnapshot();
 }
 
@@ -145,7 +152,7 @@ export function autoReviewFallbackSnapshot({ now } = {}) {
     // What the next approval will actually do, rather than leaving three
     // fields for a reader to combine. Criterion 6 of #787 is that the active
     // reviewer is observable, and this is the field that answers it.
-    reviewer: state.model && state.exhaustedUntil ? state.model : AUTO_REVIEW_MODEL,
+    reviewer: readDedicatedReviewer() ?? (state.model && state.exhaustedUntil ? state.model : AUTO_REVIEW_MODEL),
     path: AUTO_REVIEW_FALLBACK_PATH,
   };
 }

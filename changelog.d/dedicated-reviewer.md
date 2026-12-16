@@ -1,0 +1,1 @@
+- **Choose a dedicated automatic review model in Control Center.** The selected model handles `codex-auto-review` from the first request routed through Codex Router, without changing the session model or Codex approval settings. Existing quota-only fallback selections stay quota-only unless you set a dedicated model.

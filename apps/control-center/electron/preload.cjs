@@ -51,6 +51,7 @@ const routerControl = Object.freeze({
   setLocalModelEnabled: (tag, enabled) => call("setLocalModelEnabled", { tag, enabled }),
   benchmarkLocalModel: (tag) => call("benchmarkLocalModel", { tag }),
   controlLocalRuntime: (action) => call("controlLocalRuntime", { action }),
+  setDedicatedReviewer: (slug) => call("setDedicatedReviewer", { slug }),
   setVisionBridgeEnabled: (enabled) => call("setVisionBridgeEnabled", { enabled }),
   setVisionBridgeEngine: (engine, effort) => call("setVisionBridgeEngine", { engine, effort }),
   setVisionBridgeEffort: (effort) => call("setVisionBridgeEffort", { effort }),
